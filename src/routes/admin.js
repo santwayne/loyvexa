@@ -9,7 +9,10 @@ import { normalizeMobile } from '../lib/codes.js';
 import { getTenant, settingsOf } from '../services/tenants.js';
 import * as qr from '../services/qr.js';
 import * as ledger from '../services/ledger.js';
-import { processRedemption, rejectRedemption, isValidUpi } from '../services/redemption.js';
+import { processRedemption, rejectRedemption, isValidUpi, markPaidByHand, markFailedByHand } from '../services/redemption.js';
+import { PAYOUT_MODES, payoutView, razorpayxCreds } from '../services/payouts/index.js';
+import { fetchBalance } from '../services/payouts/razorpayx.js';
+import { encrypt } from '../lib/crypto.js';
 import { emit } from '../services/events.js';
 import { bundleInfo } from '../services/bundle.js';
 import { cityFor } from '../services/segments.js';
@@ -18,12 +21,12 @@ const r = Router();
 r.use(requireAdmin('SUPER_ADMIN', 'TENANT_ADMIN', 'TENANT_STAFF'), requireTenantScope);
 const adminOnly = requireAdmin('SUPER_ADMIN', 'TENANT_ADMIN');
 
-const PTYPES = ['DEALER', 'DISTRIBUTOR', 'RETAILER', 'MECHANIC', 'ELECTRICIAN', 'PLUMBER', 'CONTRACTOR', 'PAINTER', 'CARPENTER', 'OTHER'];
+import { PTYPES } from '../lib/ptypes.js';
 const page = (q) => ({ limit: Math.min(Number(q.limit) || 50, 500), offset: Math.max(Number(q.offset) || 0, 0) });
 
 // ---------- Brand settings ----------
 r.get('/tenant', ah(async (req, res) => {
-  const t = await getTenant(req.tenantId);
+  const { payout: _secrets, ...t } = await getTenant(req.tenantId); // payout keys never go to the browser
   res.json({ tenant: { ...t, settings: settingsOf(t) }, bundle: bundleInfo(t) });
 }));
 
@@ -32,7 +35,8 @@ r.patch('/tenant', adminOnly, ah(async (req, res) => {
   const { rows: [t] } = await query(
     `UPDATE tenants SET brand_color=coalesce($2,brand_color), logo_url=coalesce($3,logo_url), settings = settings || coalesce($4::jsonb,'{}'::jsonb) WHERE id=$1 RETURNING *`,
     [req.tenantId, b.brandColor, b.logoUrl, b.settings ? JSON.stringify(b.settings) : null]);
-  res.json({ tenant: { ...t, settings: settingsOf(t) } });
+  const { payout: _secrets, ...safe } = t;
+  res.json({ tenant: { ...safe, settings: settingsOf(t) } });
 }));
 
 // ---------- Team (brand admin users) ----------
@@ -283,6 +287,64 @@ r.get('/redemptions', ah(async (req, res) => {
 r.post('/redemptions/:id/approve', adminOnly, ah(async (req, res) => {
   res.json({ redemption: await processRedemption({ tenantId: req.tenantId, redemptionId: req.params.id, approvedBy: req.admin.id }) });
 }));
+// Dogra bug L1: manual payouts — the owner paid by UPI themselves.
+r.post('/redemptions/:id/mark-paid', adminOnly, ah(async (req, res) => {
+  const { reference } = parse(z.object({ reference: z.string().trim().max(60).optional() }), req.body || {});
+  res.json({ redemption: await markPaidByHand({ tenantId: req.tenantId, redemptionId: req.params.id, adminId: req.admin.id, reference }) });
+}));
+r.post('/redemptions/:id/mark-failed', adminOnly, ah(async (req, res) => {
+  const { reason } = parse(z.object({ reason: z.string().trim().min(3).max(200) }), req.body);
+  res.json({ redemption: await markFailedByHand({ tenantId: req.tenantId, redemptionId: req.params.id, adminId: req.admin.id, reason }) });
+}));
+
+// ---------- Payout account (Dogra bug L1) ----------
+// Each brand pays from its own account. MANUAL = owner pays by UPI and marks it paid;
+// RAZORPAYX = Loyvexa sends the UPI payout from the brand's RazorpayX account.
+r.get('/payout-account', ah(async (req, res) => {
+  const t = await getTenant(req.tenantId);
+  const view = payoutView(t);
+  let balance = null;
+  if (view.mode === 'RAZORPAYX') {
+    const creds = razorpayxCreds(t);
+    if (creds) {
+      try { balance = await fetchBalance(creds); } catch (e) { balance = { error: e.message }; }
+    } else balance = { error: 'Uses the server\'s RazorpayX keys (no balance shown here).' };
+  }
+  res.json({ payout: view, balance });
+}));
+r.put('/payout-account', adminOnly, ah(async (req, res) => {
+  const b = parse(z.object({
+    mode: z.enum(PAYOUT_MODES),
+    razorpayx: z.object({
+      keyId: z.string().trim().min(8).max(60),
+      keySecret: z.string().trim().min(8).max(200).optional(), // blank = keep the saved one
+      accountNumber: z.string().trim().regex(/^\d{6,24}$/, 'Account number: digits only (RazorpayX → My Account → Banking)'),
+      webhookSecret: z.string().trim().max(200).optional(),
+    }).optional(),
+  }), req.body);
+  const t = await getTenant(req.tenantId);
+  const prev = t.payout?.razorpayx || {};
+  let payout = { ...(t.payout || {}), mode: b.mode };
+  let balance = null;
+  if (b.mode === 'RAZORPAYX') {
+    if (!b.razorpayx) throw badRequest('RAZORPAYX_KEYS', 'Enter the RazorpayX key ID, key secret and account number.');
+    const keySecretEnc = b.razorpayx.keySecret ? encrypt(b.razorpayx.keySecret) : prev.keyId === b.razorpayx.keyId ? prev.keySecretEnc : null;
+    if (!keySecretEnc) throw badRequest('RAZORPAYX_KEYS', 'Enter the RazorpayX key secret.');
+    const next = {
+      keyId: b.razorpayx.keyId, keySecretEnc, accountNumber: b.razorpayx.accountNumber,
+      webhookSecretEnc: b.razorpayx.webhookSecret ? encrypt(b.razorpayx.webhookSecret) : prev.webhookSecretEnc || null,
+      connectedAt: new Date().toISOString(),
+    };
+    // Check the keys before saving: a wrong key would fail every payout later.
+    try { balance = await fetchBalance(razorpayxCreds({ payout: { razorpayx: next } })); }
+    catch (e) { throw badRequest('RAZORPAYX_CHECK_FAILED', `RazorpayX did not accept these details: ${e.message}`); }
+    if (!balance.found) throw badRequest('RAZORPAYX_ACCOUNT', `This account number is not in that RazorpayX account${balance.accounts.length ? ` (found ${balance.accounts.join(', ')})` : ''}.`);
+    payout = { ...payout, razorpayx: next };
+  }
+  const { rows: [u] } = await query(`UPDATE tenants SET payout=$2 WHERE id=$1 RETURNING *`, [req.tenantId, JSON.stringify(payout)]);
+  res.json({ payout: payoutView(u), balance });
+}));
+
 r.post('/redemptions/:id/reject', adminOnly, ah(async (req, res) => {
   const { reason } = parse(z.object({ reason: z.string().min(3) }), req.body);
   res.json({ redemption: await rejectRedemption({ tenantId: req.tenantId, redemptionId: req.params.id, adminId: req.admin.id, reason }) });
@@ -320,6 +382,10 @@ r.get('/dashboard', ah(async (req, res) => {
         (SELECT coalesce(sum(balance+held),0) FROM wallets WHERE tenant_id=$1) AS points_liability,
         (SELECT coalesce(sum(amount_paise),0) FROM redemptions WHERE tenant_id=$1 AND status='PAID') AS paid_paise,
         (SELECT count(*) FROM redemptions WHERE tenant_id=$1 AND status='REQUESTED') AS pending_redemptions,
+        -- Dogra bug L1: approved, waiting for the owner to pay by UPI and mark paid
+        (SELECT count(*) FROM redemptions WHERE tenant_id=$1 AND status='PROCESSING' AND provider='manual') AS manual_payouts_due,
+        -- Dogra bug L4: points given by hand (referral partners: booking referred)
+        (SELECT coalesce(sum(points),0) FROM ledger_entries WHERE tenant_id=$1 AND type='ADJUST_CREDIT') AS points_by_hand,
         (SELECT count(*) FROM fraud_flags WHERE tenant_id=$1 AND status='OPEN') AS open_fraud_flags,
         (SELECT count(*) FROM invoices WHERE tenant_id=$1 AND status='UNMATCHED') AS unmatched_invoices,
         (SELECT coalesce(sum(CASE WHEN doc_type='CREDIT_NOTE' THEN -total_paise ELSE total_paise END),0) FROM invoices WHERE tenant_id=$1 AND status='PROCESSED' AND invoice_date > current_date - 30) AS purchase_paise_30d,

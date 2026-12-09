@@ -1,35 +1,58 @@
 import crypto from 'node:crypto';
 
 /**
- * RazorpayX Payouts (UPI) — skeleton. Needs a RazorpayX current account + KYC.
+ * RazorpayX Payouts (UPI). Needs a RazorpayX current account (or RazorpayX Lite) + KYC.
  * Flow: create Contact -> create Fund Account (vpa) -> create Payout (mode UPI).
  * Final status arrives on webhook (payout.processed / payout.reversed / payout.failed).
  *
- * Env: RAZORPAYX_KEY_ID, RAZORPAYX_KEY_SECRET, RAZORPAYX_ACCOUNT_NUMBER, RAZORPAYX_WEBHOOK_SECRET
- * Verify endpoints/fields against current RazorpayX docs before going live.
+ * Keys: each brand's own (Settings → Payout account, Dogra bug L1), or the
+ * server's env RAZORPAYX_KEY_ID, RAZORPAYX_KEY_SECRET, RAZORPAYX_ACCOUNT_NUMBER,
+ * RAZORPAYX_WEBHOOK_SECRET. Verify fields against current RazorpayX docs before going live.
  */
 const BASE = 'https://api.razorpay.com/v1';
 
-async function call(path, body) {
-  const auth = Buffer.from(`${process.env.RAZORPAYX_KEY_ID}:${process.env.RAZORPAYX_KEY_SECRET}`).toString('base64');
+const envCreds = () => ({
+  keyId: process.env.RAZORPAYX_KEY_ID, keySecret: process.env.RAZORPAYX_KEY_SECRET,
+  accountNumber: process.env.RAZORPAYX_ACCOUNT_NUMBER, webhookSecret: process.env.RAZORPAYX_WEBHOOK_SECRET || '',
+});
+
+async function call(creds, method, path, body) {
+  const auth = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
   const res = await fetch(`${BASE}${path}`, {
-    method: 'POST',
-    headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json', 'X-Payout-Idempotency': body.reference_id || '' },
-    body: JSON.stringify(body),
+    method,
+    headers: { Authorization: `Basic ${auth}`, 'Content-Type': 'application/json', ...(body?.reference_id ? { 'X-Payout-Idempotency': body.reference_id } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
   });
-  const json = await res.json();
+  const json = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(json?.error?.description || `RazorpayX ${res.status}`);
   return json;
 }
 
+/**
+ * Balance of the payout account (GET /v1/banking_balances), in paise.
+ * Also checks that the keys work. Throws with RazorpayX's message when they don't.
+ */
+export async function fetchBalance(creds = envCreds()) {
+  const json = await call(creds, 'GET', '/banking_balances');
+  const items = Array.isArray(json?.items) ? json.items : [];
+  const acc = items.find((i) => String(i.account_number) === String(creds.accountNumber)) || null;
+  return {
+    found: !!acc,
+    balancePaise: acc ? Number(acc.available_amount ?? acc.amount ?? 0) : null,
+    accounts: items.map((i) => `••••${String(i.account_number).slice(-4)}`),
+  };
+}
+
 export default {
   name: 'razorpayx',
-  async pay({ redemptionId, amountPaise, upiId, name, mobile }) {
+  fetchBalance,
+  async pay({ redemptionId, amountPaise, upiId, name, mobile, creds }) {
+    const c = creds || envCreds();
     try {
-      const contact = await call('/contacts', { name: name || 'Participant', contact: mobile, type: 'vendor', reference_id: `c-${mobile}` });
-      const fa = await call('/fund_accounts', { contact_id: contact.id, account_type: 'vpa', vpa: { address: upiId } });
-      const payout = await call('/payouts', {
-        account_number: process.env.RAZORPAYX_ACCOUNT_NUMBER,
+      const contact = await call(c, 'POST', '/contacts', { name: name || 'Participant', contact: mobile, type: 'vendor', reference_id: `c-${mobile}` });
+      const fa = await call(c, 'POST', '/fund_accounts', { contact_id: contact.id, account_type: 'vpa', vpa: { address: upiId } });
+      const payout = await call(c, 'POST', '/payouts', {
+        account_number: c.accountNumber,
         fund_account_id: fa.id, amount: amountPaise, currency: 'INR', mode: 'UPI',
         purpose: 'cashback', queue_if_low_balance: true, reference_id: redemptionId,
         narration: 'Loyalty reward',
@@ -40,9 +63,12 @@ export default {
       return { status: 'FAILED', failureReason: e.message };
     }
   },
-  parseWebhook(req) {
+  /** `secret`: the brand's webhook secret; falls back to RAZORPAYX_WEBHOOK_SECRET. */
+  parseWebhook(req, secret) {
+    const key = secret || process.env.RAZORPAYX_WEBHOOK_SECRET || '';
+    if (!key) return null; // no secret set: never trust an unsigned status
     const sig = req.headers['x-razorpay-signature'];
-    const expected = crypto.createHmac('sha256', process.env.RAZORPAYX_WEBHOOK_SECRET || '').update(req.rawBody || '').digest('hex');
+    const expected = crypto.createHmac('sha256', key).update(req.rawBody || '').digest('hex');
     if (!sig || sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     const p = req.body?.payload?.payout?.entity;
     if (!p) return null;

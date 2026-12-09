@@ -10,7 +10,7 @@ import { ah, parse, notFound, badRequest, unauthorized, forbidden, conflict } fr
 import { requireAdmin, requireTenantScope, signAdmin } from '../middleware/auth.js';
 import { getTenant, settingsOf } from '../services/tenants.js';
 import { ACTION_TYPES, LABEL, CHANNEL, actionTypesFor, aiSettings, ist } from '../services/ai/settings.js';
-import { bundleInfo } from '../services/bundle.js';
+import { bundleInfo, hasKorvo } from '../services/bundle.js';
 import { linkKorvo } from '../services/korvoLink.js';
 import { planTenant, decide, composeBrief, sendBrief, stats, weeklyReportText } from '../services/ai/index.js';
 import { TEMPLATE_PARAMS } from '../services/ai/messaging.js';
@@ -117,7 +117,7 @@ r.patch('/admin/ai/settings', ...adminOnly, ah(async (req, res) => {
 r.get('/admin/korvo', ...staff, ah(async (req, res) => {
   const tenant = await getTenant(req.tenantId);
   const { rows: [c] } = await query(`SELECT id, api_key_prefix, last_received_at, config FROM connectors WHERE tenant_id=$1 AND type='ROYAL' AND status='ACTIVE' ORDER BY created_at LIMIT 1`, [req.tenantId]);
-  res.json({ linked: !!tenant.korvo?.companyCode, companyCode: tenant.korvo?.companyCode || null, companyName: tenant.korvo?.companyName || null, baseUrl: tenant.korvo?.baseUrl || config.korvo.baseUrl || null, linkedAt: tenant.korvo?.linkedAt || null, connector: c || null, hubConfigured: config.hubSecret.length >= 32, orderDms: settingsOf(tenant).orderDms });
+  res.json({ available: hasKorvo(tenant), linked: !!tenant.korvo?.companyCode, companyCode: tenant.korvo?.companyCode || null, companyName: tenant.korvo?.companyName || null, baseUrl: tenant.korvo?.baseUrl || config.korvo.baseUrl || null, linkedAt: tenant.korvo?.linkedAt || null, connector: c || null, hubConfigured: config.hubSecret.length >= 32, orderDms: settingsOf(tenant).orderDms });
 }));
 
 /**
@@ -128,6 +128,8 @@ r.get('/admin/korvo', ...staff, ah(async (req, res) => {
 r.post('/admin/korvo/link', ...adminOnly, ah(async (req, res) => {
   const b = parse(z.object({ companyCode: z.string().min(2).max(40), korvoBaseUrl: z.string().url().optional(), earnOn: z.enum(['approved', 'delivered']).optional(), active: z.boolean().optional() }), req.body);
   const tenant = await getTenant(req.tenantId);
+  // Dogra bug L2: only when Korvo is in the client's package.
+  if (!hasKorvo(tenant)) throw forbidden('Korvo is not part of your package. Ask Loopdesk to add it.');
   const { korvo, connector } = await linkKorvo(tenant, { companyCode: b.companyCode, korvoBaseUrl: b.korvoBaseUrl, earnOn: b.earnOn || 'delivered', active: b.active !== false });
   res.json({ linked: true, companyCode: korvo.companyCode, companyName: korvo.companyName, connectorId: connector.id, ordersGoTo: 'korvo', note: 'Korvo now sends dealers, products, orders and outstanding here nightly; WhatsApp orders go to Korvo for approval.' });
 }));

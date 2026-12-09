@@ -12,7 +12,10 @@ let user = JSON.parse(store.get('wl_admin_user') || 'null');
 let tenantId = store.get('wl_admin_tenant');
 let view = 'dashboard';
 // Bundle rules for this brand (from the server): which pages it gets.
-let bundle = { calls: true, korvo: false, whatsappSetupHere: true, whatsappViaRegulars: false };
+let bundle = { calls: true, korvo: false, korvoAvailable: true, whatsappSetupHere: true, whatsappViaRegulars: false, programme: 'CHANNEL', pages: { connectors: true, invoices: true, orders: true, calls: true } };
+// Words for this brand (Dogra bug L6): "Referral partners" for a photographer, "dealers / mechanics" for a manufacturer.
+const L = () => bundle.labels || { participants: 'Participants', participant: 'participant', addTitle: 'Add dealers / mechanics', addExample: 'Gill Auto Store', appLink: 'Mechanic app link', appLinkHelp: 'Share this link on WhatsApp with your dealers and mechanics:', liability: 'Points outstanding (liability)', purchases: 'Dealer purchases (30 days)', defaultType: 'DEALER', types: ['DEALER', 'DISTRIBUTOR', 'RETAILER', 'MECHANIC', 'ELECTRICIAN', 'PLUMBER', 'CONTRACTOR', 'PAINTER', 'CARPENTER', 'OTHER'], pointsReasons: ['Scheme bonus', 'Correction', 'Goodwill'] };
+const typeLabel = (t) => String(t || '').replace(/_/g, ' ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -61,9 +64,17 @@ async function boot() {
   const t = await api('/api/admin/tenant');
   const tenant = t.tenant;
   if (t.bundle) bundle = t.bundle;
-  // Calls only through WayneRing, and only when it is in the package.
-  document.querySelector('nav a[data-v="calls"]').classList.toggle('hidden', !bundle.calls);
-  if (view === 'calls' && !bundle.calls) view = 'dashboard';
+  // Calls only through WayneRing, and only when it is in the package. Connectors,
+  // invoices and dealer orders only for a manufacturer's channel (Dogra bugs L2 + L5).
+  const pages = { connectors: true, invoices: true, orders: true, ...(bundle.pages || {}), calls: bundle.calls && (bundle.pages?.calls ?? true) };
+  for (const [v, on] of Object.entries(pages)) {
+    document.querySelector(`nav a[data-v="${v}"]`)?.classList.toggle('hidden', !on);
+    if (view === v && !on) view = 'dashboard';
+  }
+  const pNav = document.querySelector('nav a[data-v="participants"]');
+  if (pNav) pNav.textContent = L().participants;
+  // Switch tool menu: only the tools in this client's package (Dogra bug 4).
+  if (window.LoopdeskHeader?.setTools) LoopdeskHeader.setTools(bundle.tools);
   $('tenantName').textContent = `${tenant.name} · ${user.name}`;
   // Loopdesk AI top bar: business name + log out. The console keeps the Loopdesk colours;
   // the brand's own colour (tenant.brand_color) is for its dealer app, kept in --tenant for previews.
@@ -102,10 +113,10 @@ views.dashboard = async () => {
   <div class="kpis">
     ${tile(num(k.participants), 'Participants')}${tile(num(k.active_30d), 'Active (30 days)')}${tile(num(k.dormant), `Dormant (${k.dormant_days || 45}+ days)`)}
     ${tile(num(k.scans_today), 'Scans today')}${tile(`${num(k.codes_scanned)} / ${num(k.codes_generated)}`, 'Codes scanned / printed')}
-    ${tile(num(k.points_issued), 'Points issued')}${tile(num(k.points_liability), 'Points outstanding (liability)')}
-    ${tile(inr(k.paid_paise), 'Paid out via UPI')}${tile(num(k.pending_redemptions), 'Payouts awaiting approval')}
-    ${tile(inr(k.purchase_paise_30d), 'Dealer purchases (30 days)')}${tile(num(k.active_schemes), 'Live schemes')}
-    ${tile(num(k.at_risk), 'At risk + dormant')}${tile(inr(k.wa_orders_paise_30d), 'WhatsApp orders (30 days)')}
+    ${tile(num(k.points_issued), 'Points issued (scans)')}${Number(k.points_by_hand) || bundle.programme === 'REFERRAL' ? tile(num(k.points_by_hand), 'Points given by hand') : ''}${tile(num(k.points_liability), L().liability)}
+    ${tile(inr(k.paid_paise), 'Paid out via UPI')}${tile(num(k.pending_redemptions), 'Payouts awaiting approval')}${Number(k.manual_payouts_due) ? tile(num(k.manual_payouts_due), 'Approved — pay by UPI and mark paid') : ''}
+    ${L().purchases ? tile(inr(k.purchase_paise_30d), L().purchases) : ''}${tile(num(k.active_schemes), 'Live schemes')}
+    ${tile(num(k.at_risk), 'At risk + dormant')}${bundle.pages?.orders === false ? '' : tile(inr(k.wa_orders_paise_30d), 'WhatsApp orders (30 days)')}
   </div>
   <div class="panel"><h3>Scans per day — last 30 days</h3><div class="bars">${d.daily.map((x) => `<div title="${new Date(x.day).toLocaleDateString('en-IN')}: ${x.scans} scans" style="height:${(Number(x.scans) / max) * 100}%"></div>`).join('')}</div></div>
   <div class="grid2">
@@ -275,31 +286,33 @@ views.participants = async () => {
     api(`/api/admin/participants?limit=200&q=${encodeURIComponent(pQuery)}&segment=${pSeg}`),
     api('/api/admin/cities').catch(() => ({ cities: [] })),
   ]);
-  $('main').innerHTML = `<h2>Participants <span class="muted" style="font-size:14px">(${num(total)})</span></h2>
-  <div class="panel"><div class="row" style="align-items:center"><h3 style="margin:0;flex:1">Add dealers / mechanics</h3>
+  $('main').innerHTML = `<h2>${esc(L().participants)} <span class="muted" style="font-size:14px">(${num(total)})</span></h2>
+  <div class="panel"><div class="row" style="align-items:center"><h3 style="margin:0;flex:1">${esc(L().addTitle)}</h3>
       <button class="sm" id="pShowAdd">+ Add one</button> <button class="sm" id="pShowCsv">Import CSV</button> <button class="sm" id="pTplCsv">Download CSV format</button></div>
     <div id="pAdd" class="hidden" style="margin-top:12px"><div class="row">
-      <div><label>Name</label><input id="paName" placeholder="Gill Auto Store"></div>
+      <div><label>Name</label><input id="paName" placeholder="${esc(L().addExample)}"></div>
       <div><label>Mobile</label><input id="paMobile" placeholder="9814000101" inputmode="numeric"></div>
-      <div><label>Type</label><select id="paType">${PT.map((t) => `<option ${t === 'DEALER' ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div><label>Type</label><select id="paType">${L().types.map((t) => `<option value="${t}" ${t === L().defaultType ? 'selected' : ''}>${typeLabel(t)}</option>`).join('')}</select></div>
       <div><label>City</label><select id="paCity"><option value="">—</option>${cities.map((c) => `<option>${esc(c)}</option>`).join('')}<option value="__other">Other…</option></select><input id="paCityOther" class="hidden" placeholder="Type the city" style="margin-top:6px"></div>
       <div><label>Party code (optional)</label><input id="paRef" placeholder="CUST-17"></div>
       <div style="flex:0;align-self:flex-end"><button class="p" id="paSave">Add</button></div></div><div class="err" id="paErr"></div></div>
-    <div id="pCsv" class="hidden" style="margin-top:12px"><p class="muted">CSV columns: <code>name, mobile, type, city</code> (optional: <code>state, pincode, upi, code</code>). Type is DEALER, RETAILER, MECHANIC… (blank = DEALER). Existing mobiles are skipped.</p>
+    <div id="pCsv" class="hidden" style="margin-top:12px"><p class="muted">CSV columns: <code>name, mobile, type, city</code> (optional: <code>state, pincode, upi, code</code>). Type is ${L().types.slice(0, 3).join(', ')}… (blank = DEALER). Existing mobiles are skipped.</p>
       <input type="file" id="pCsvFile" accept=".csv,.txt"><div id="pCsvOut" style="margin-top:10px"></div></div></div>
   <div class="panel"><div class="row"><div><input id="pq" placeholder="Search name, mobile, city" value="${esc(pQuery)}"></div><div style="flex:0;min-width:180px"><select id="pseg"><option value="">All segments</option>${['NEW', 'REGULAR', 'HIGH_SPENDER', 'AT_RISK', 'DORMANT'].map((x) => `<option ${x === pSeg ? 'selected' : ''}>${x}</option>`).join('')}</select></div><div style="flex:0"><button id="pqBtn">Search</button></div></div></div>
   <div class="panel"><table><tr><th>Name</th><th>Type</th><th>Segment</th><th>Mobile</th><th>City</th><th class="num">Balance</th><th class="num">Lifetime</th><th>Last scan</th><th>Status</th><th></th></tr>
-  ${participants.map((p) => `<tr><td>${esc(p.name || '—')}${p.dnd ? ' <span class="muted">· DND</span>' : ''}${p.wa_opt_out ? ' <span class="pill bad" title="Sent STOP on WhatsApp — gets no offers / campaigns">STOP</span>' : p.wa_blocked_upstream ? ' <span class="pill bad" title="The last WhatsApp message failed because Loopdesk has this number on its STOP list">STOP in Loopdesk</span>' : ''}</td><td>${esc(p.type)}</td><td>${p.segment ? `<span class="seg ${p.segment}">${p.segment.replace('_', ' ')}</span>` : '—'}</td><td>${esc(p.mobile)}</td><td>${esc(p.city || '—')}</td>
+  ${participants.map((p) => `<tr><td>${esc(p.name || '—')}${p.dnd ? ' <span class="muted">· DND</span>' : ''}${p.wa_opt_out ? ' <span class="pill bad" title="Sent STOP on WhatsApp — gets no offers / campaigns">STOP</span>' : p.wa_blocked_upstream ? ' <span class="pill bad" title="The last WhatsApp message failed because Loopdesk has this number on its STOP list">STOP in Loopdesk</span>' : ''}</td><td>${esc(typeLabel(p.type))}</td><td>${p.segment ? `<span class="seg ${p.segment}">${p.segment.replace('_', ' ')}</span>` : '—'}</td><td>${esc(p.mobile)}</td><td>${esc(p.city || '—')}</td>
     <td class="num">${num(p.balance)}</td><td class="num">${num(p.lifetime_earned)}</td><td>${dt(p.last_scan_at)}</td>
     <td>${p.status === 'ACTIVE' ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Blocked</span>'}</td>
     <td style="white-space:nowrap"><button class="sm ${p.status === 'ACTIVE' ? 'danger' : ''}" data-block="${p.id}" data-status="${p.status}">${p.status === 'ACTIVE' ? 'Block' : 'Unblock'}</button>
-        <button class="sm" data-adj="${p.id}">± Points</button>
+        <button class="sm" data-adj="${p.id}" data-name="${esc(p.name || p.mobile)}">+ / − Points</button>
         ${p.wa_opt_out || p.wa_blocked_upstream ? `<button class="sm" data-waun="${p.id}" title="Clears STOP here and on the Loopdesk WhatsApp number">Unblock WhatsApp</button>` : ''}</td></tr>`).join('')}</table></div>`;
   $('pShowAdd').onclick = () => { $('pAdd').classList.toggle('hidden'); $('pCsv').classList.add('hidden'); };
   $('pShowCsv').onclick = () => { $('pCsv').classList.toggle('hidden'); $('pAdd').classList.add('hidden'); };
   $('pTplCsv').onclick = () => {
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob(['name,mobile,type,city,code\nGill Auto Store,9814000101,DEALER,Ludhiana,CUST-17\nRaju Mechanic,9814000102,MECHANIC,Ludhiana,\n'], { type: 'text/csv' }));
+    a.href = URL.createObjectURL(new Blob([bundle.programme === 'REFERRAL'
+      ? 'name,mobile,type,city,code\nShubh Wedding Planners,9814000101,WEDDING_PLANNER,Una,\nRoyal Palace Banquet,9814000102,VENUE,Una,\n'
+      : 'name,mobile,type,city,code\nGill Auto Store,9814000101,DEALER,Ludhiana,CUST-17\nRaju Mechanic,9814000102,MECHANIC,Ludhiana,\n'], { type: 'text/csv' }));
     a.download = 'participants-format.csv'; a.click();
   };
   $('paCity').onchange = () => $('paCityOther').classList.toggle('hidden', $('paCity').value !== '__other');
@@ -344,30 +357,86 @@ views.participants = async () => {
     } catch (e) { alert(e.message); }
     render();
   });
-  document.querySelectorAll('[data-adj]').forEach((b) => b.onclick = async () => {
-    const pts = Number(prompt('Points to add (use minus to deduct):')); if (!pts) return;
-    const note = prompt('Reason (shown in their history):'); if (!note) return;
-    try { await api(`/api/admin/participants/${b.dataset.adj}/adjust`, { method: 'POST', body: { points: pts, note, idempotencyKey: `ui-${crypto.randomUUID?.() || Date.now()}` } }); render(); }
-    catch (e) { alert(e.message); }
-  });
+  // Dogra bug L4: points by hand with a reason (e.g. "Booking referred" → 500 points).
+  document.querySelectorAll('[data-adj]').forEach((b) => b.onclick = () => openAdjust(b.dataset.adj, b.dataset.name));
 };
 
+function openAdjust(participantId, name) {
+  document.getElementById('adjBox')?.remove();
+  const box = document.createElement('div');
+  box.id = 'adjBox'; box.className = 'panel'; box.style.borderLeft = '4px solid var(--brand)';
+  box.innerHTML = `<h3 style="margin-top:0">Points for ${esc(name)}</h3>
+    <div class="row">
+      <div style="flex:0;min-width:150px"><label>Add or take away</label><select id="adjDir"><option value="1">Add points</option><option value="-1">Take away points</option></select></div>
+      <div style="flex:0;min-width:140px"><label>Points</label><input id="adjPts" type="number" min="1" step="1" placeholder="500"></div>
+      <div><label>Reason (shown in their history)</label><input id="adjNote" list="adjReasons" placeholder="${esc(L().pointsReasons[0])}"><datalist id="adjReasons">${L().pointsReasons.map((r) => `<option value="${esc(r)}">`).join('')}</datalist></div>
+      <div style="flex:0;align-self:flex-end;white-space:nowrap"><button class="p" id="adjSave">Save</button> <button id="adjCancel">Cancel</button></div></div>
+    <div class="err" id="adjErr"></div>`;
+  $('main').insertBefore(box, $('main').children[1]);
+  box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  $('adjPts').focus();
+  $('adjCancel').onclick = () => box.remove();
+  $('adjSave').onclick = async () => {
+    const pts = Math.abs(Math.round(Number($('adjPts').value))) * Number($('adjDir').value);
+    const note = $('adjNote').value.trim();
+    if (!pts) { $('adjErr').textContent = 'Enter the number of points.'; return; }
+    if (note.length < 3) { $('adjErr').textContent = 'Write a reason, e.g. "Booking referred – Sharma wedding".'; return; }
+    $('adjSave').disabled = true;
+    try { await api(`/api/admin/participants/${participantId}/adjust`, { method: 'POST', body: { points: pts, note, idempotencyKey: `ui-${crypto.randomUUID?.() || Date.now()}` } }); render(); }
+    catch (e) { $('adjErr').textContent = e.message; $('adjSave').disabled = false; }
+  };
+}
+
 // ---------- redemptions ----------
+// Dogra bug L1: shows where the money comes from. Without a payout gateway the
+// owner pays by UPI from their own app and marks it paid; a failed payout puts
+// the points back in the partner's balance.
 let rStatus = 'REQUESTED';
 views.redemptions = async () => {
-  const { redemptions } = await api(`/api/admin/redemptions?status=${rStatus}&limit=200`);
+  const [{ redemptions }, pa] = await Promise.all([
+    api(`/api/admin/redemptions?status=${rStatus}&limit=200`),
+    api('/api/admin/payout-account').catch(() => null),
+  ]);
+  const mode = pa?.payout?.mode || 'MANUAL';
   const total = redemptions.reduce((s, r) => s + Number(r.amount_paise), 0);
+  const source = mode === 'RAZORPAYX'
+    ? `<b>Payouts go from your RazorpayX account</b>${pa.payout.razorpayx?.account ? ` (${esc(pa.payout.razorpayx.account)})` : ''}. "Approve &amp; pay" sends the money to the partner's UPI ID.${pa.balance?.balancePaise != null ? ` Balance: <b>${inr(pa.balance.balancePaise)}</b>.` : pa.balance?.error ? ` <span class="err">${esc(pa.balance.error)}</span>` : ''}`
+    : mode === 'MOCK'
+      ? '<b>Test mode:</b> payouts are simulated, no money moves. Connect a payout account in Settings before going live.'
+      : '<b>No payout gateway connected — manual payouts.</b> Pay the amount to the UPI ID from your own UPI app (GPay, PhonePe, Paytm…), then press <b>Paid by UPI</b> and type the UPI reference. If it can\'t be paid, <b>Mark failed</b> puts the points back. To pay automatically, connect RazorpayX in Settings → Payout account.';
+  const actions = (r) => {
+    const manualDue = r.status === 'PROCESSING' && r.provider === 'manual';
+    if (r.status === 'REQUESTED' && mode === 'MANUAL') return `<button class="sm p" data-paid="${r.id}" data-amt="${inr(r.amount_paise)}" data-upi="${esc(r.upi_id)}">Paid by UPI ✓</button> <button class="sm danger" data-rj="${r.id}">Reject</button>`;
+    if (r.status === 'REQUESTED') return `<button class="sm p" data-ap="${r.id}">Approve &amp; pay</button> <button class="sm danger" data-rj="${r.id}">Reject</button>`;
+    if (manualDue) return `<button class="sm p" data-paid="${r.id}" data-amt="${inr(r.amount_paise)}" data-upi="${esc(r.upi_id)}">Paid by UPI ✓</button> <button class="sm danger" data-mf="${r.id}">Mark failed</button>`;
+    return '';
+  };
+  const statusText = (r) => (r.status === 'PROCESSING' && r.provider === 'manual' ? 'TO PAY BY UPI' : r.status);
   $('main').innerHTML = `<h2>Redemptions</h2>
+  <div class="panel" style="border-left:4px solid ${mode === 'RAZORPAYX' ? '#15803d' : '#b45309'}">${source}</div>
   <div class="panel"><div class="row"><div style="flex:0;min-width:200px"><select id="rs">${['REQUESTED', 'PROCESSING', 'PAID', 'FAILED', 'REJECTED'].map((s) => `<option ${s === rStatus ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
   <div class="muted">${redemptions.length} requests · ${inr(total)}</div></div></div>
   <div class="panel"><table><tr><th>Requested</th><th>Participant</th><th>Type</th><th>City</th><th>UPI</th><th class="num">Points</th><th class="num">Amount</th><th>Status</th><th></th></tr>
-  ${redemptions.map((r) => `<tr><td>${dt(r.created_at)}</td><td>${esc(r.participant_name || '—')}<div class="muted">${esc(r.mobile)}</div></td><td>${esc(r.participant_type)}</td><td>${esc(r.city || '—')}</td>
+  ${redemptions.map((r) => `<tr><td>${dt(r.created_at)}</td><td>${esc(r.participant_name || '—')}<div class="muted">${esc(r.mobile)}</div></td><td>${esc(typeLabel(r.participant_type))}</td><td>${esc(r.city || '—')}</td>
     <td>${esc(r.upi_id)}</td><td class="num">${num(r.points)}</td><td class="num">${inr(r.amount_paise)}</td>
-    <td><span class="pill ${r.status === 'PAID' ? 'ok' : ['FAILED', 'REJECTED'].includes(r.status) ? 'bad' : 'warn'}">${r.status}</span>${r.failure_reason ? `<div class="muted">${esc(r.failure_reason)}</div>` : ''}</td>
-    <td>${r.status === 'REQUESTED' ? `<button class="sm p" data-ap="${r.id}">Approve &amp; pay</button> <button class="sm danger" data-rj="${r.id}">Reject</button>` : ''}</td></tr>`).join('')}</table></div>`;
+    <td><span class="pill ${r.status === 'PAID' ? 'ok' : ['FAILED', 'REJECTED'].includes(r.status) ? 'bad' : 'warn'}">${statusText(r)}</span>${r.manual_ref ? `<div class="muted">UPI ref ${esc(r.manual_ref)}</div>` : ''}${r.failure_reason ? `<div class="muted">${esc(r.failure_reason)}</div>` : ''}</td>
+    <td style="white-space:nowrap">${actions(r)}</td></tr>`).join('')}</table></div>`;
   $('rs').onchange = () => { rStatus = $('rs').value; render(); };
   document.querySelectorAll('[data-ap]').forEach((b) => b.onclick = async () => { b.disabled = true; try { await api(`/api/admin/redemptions/${b.dataset.ap}/approve`, { method: 'POST' }); } catch (e) { alert(e.message); } render(); });
   document.querySelectorAll('[data-rj]').forEach((b) => b.onclick = async () => { const reason = prompt('Reason for rejection:'); if (!reason) return; await api(`/api/admin/redemptions/${b.dataset.rj}/reject`, { method: 'POST', body: { reason } }); render(); });
+  document.querySelectorAll('[data-paid]').forEach((b) => b.onclick = async () => {
+    const ref = prompt(`Did you send ${b.dataset.amt} to ${b.dataset.upi}?\n\nType the UPI reference / UTR number from your UPI app (optional), then OK:`, '');
+    if (ref === null) return;
+    b.disabled = true;
+    try { await api(`/api/admin/redemptions/${b.dataset.paid}/mark-paid`, { method: 'POST', body: ref.trim() ? { reference: ref.trim() } : {} }); } catch (e) { alert(e.message); }
+    render();
+  });
+  document.querySelectorAll('[data-mf]').forEach((b) => b.onclick = async () => {
+    const reason = prompt('Why couldn\'t it be paid? (e.g. wrong UPI ID) — the points go back to the partner:'); if (!reason) return;
+    b.disabled = true;
+    try { await api(`/api/admin/redemptions/${b.dataset.mf}/mark-failed`, { method: 'POST', body: { reason } }); } catch (e) { alert(e.message); }
+    render();
+  });
 };
 
 // ---------- fraud ----------
@@ -408,19 +477,52 @@ views.settings = async () => {
   const f = (k, l) => `<div><label>${l}</label><input type="number" data-set="${k}" value="${s[k]}"></div>`;
   $('main').innerHTML = `<h2>Settings</h2>
   <p><a href="${(window.LOOPDESK_HUB || 'https://app.loopdeskai.wayneesolutions.com')}/dashboard">← Back to Loopdesk AI</a> <span class="muted">· business name, logo and WhatsApp number are managed there</span></p>
-  <div class="panel"><h3>Mechanic app link</h3><p>Share this link on WhatsApp with your dealers and mechanics:</p><input readonly value="${esc(appLink)}"></div>
+  <div class="panel"><h3>${esc(L().appLink)}</h3><p>${esc(L().appLinkHelp)}</p><input readonly value="${esc(appLink)}"></div>
+  <div class="panel" id="payoutPanel"><h3>Payout account</h3><p class="muted">Loading…</p></div>
   <div class="panel"><h3>Programme rules</h3><div class="row">
     ${f('pointValuePaise', 'Value of 1 point (paise)')}${f('minRedeemPoints', 'Minimum points to cash out')}${f('maxRedeemPointsPerDay', 'Max cash-out points per day')}
     ${f('autoApproveRedeemUptoPoints', 'Auto-approve payouts up to (points, 0 = off)')}</div><div class="row">
     ${f('dailyScanLimit', 'Scans per person per day')}${f('burstScanLimit', 'Scans allowed per minute')}${f('invalidScanLimitPerHour', 'Invalid scans before pause')}${f('maxParticipantsPerDevice', 'Accounts per phone')}</div><div class="row">
     ${f('pointsExpiryMonths', 'Points expire after (months, 0 = never)')}${f('segAtRiskDays', 'At risk after (days idle)')}${f('segDormantDays', 'Dormant after (days idle)')}${f('segHighValuePoints90d', 'High spender: points in 90 days')}</div><div class="row">
-    ${f('callHoursStart', 'Calls from (hour, IST)')}${f('callHoursEnd', 'Calls until (hour, IST)')}${f('callCooldownDays', 'Days between calls to one person')}${f('waCampaignDailyCap', 'Campaign messages per day')}</div>
+    ${bundle.calls ? `${f('callHoursStart', 'Calls from (hour, IST)')}${f('callHoursEnd', 'Calls until (hour, IST)')}${f('callCooldownDays', 'Days between calls to one person')}` : ''}${f('waCampaignDailyCap', 'Campaign messages per day')}</div>
     <button class="p" style="margin-top:14px" id="saveSet">Save</button><div class="err" id="setErr"></div></div>`;
   $('saveSet').onclick = async () => {
     const settings = {}; document.querySelectorAll('[data-set]').forEach((i) => { settings[i.dataset.set] = Number(i.value); });
     try { await api('/api/admin/tenant', { method: 'PATCH', body: { settings } }); $('setErr').textContent = 'Saved ✓'; } catch (e) { $('setErr').textContent = e.message; }
   };
+  payoutPanel();
 };
+
+// Dogra bug L1: each brand connects the account its payouts come from.
+async function payoutPanel() {
+  const el = $('payoutPanel'); if (!el) return;
+  const pa = await api('/api/admin/payout-account').catch((e) => ({ error: e.message }));
+  if (pa.error) { el.innerHTML = `<h3>Payout account</h3><div class="err">${esc(pa.error)}</div>`; return; }
+  const p = pa.payout, rx = p.razorpayx || {};
+  const isAdmin = user?.role !== 'TENANT_STAFF';
+  el.innerHTML = `<h3>Payout account</h3>
+    <p class="muted" style="max-width:780px">Where the money for cash-outs comes from. <b>Manual</b>: you pay each approved request from your own UPI app and mark it paid. <b>RazorpayX</b>: Loyvexa sends the UPI payout from your RazorpayX account (current account or RazorpayX Lite, KYC done), and the status comes back by itself. A failed payout always puts the points back.</p>
+    <p>Now: <b>${p.mode === 'RAZORPAYX' ? 'RazorpayX' : p.mode === 'MOCK' ? 'Test mode (no money moves)' : 'Manual UPI'}</b>${p.mode === 'RAZORPAYX' && pa.balance?.balancePaise != null ? ` · balance <b>${inr(pa.balance.balancePaise)}</b>` : ''}${pa.balance?.error ? ` · <span class="err">${esc(pa.balance.error)}</span>` : ''}</p>
+    ${isAdmin ? `<div class="row"><div style="flex:0;min-width:200px"><label>Pay out by</label><select id="poMode"><option value="MANUAL" ${p.mode !== 'RAZORPAYX' ? 'selected' : ''}>Manual UPI (I pay myself)</option><option value="RAZORPAYX" ${p.mode === 'RAZORPAYX' ? 'selected' : ''}>RazorpayX (automatic)</option></select></div></div>
+    <div id="poRx" class="${p.mode === 'RAZORPAYX' ? '' : 'hidden'}"><div class="row">
+      <div><label>Key ID</label><input id="poKey" value="${esc(rx.keyId || '')}" placeholder="rzp_live_…" autocomplete="off"></div>
+      <div><label>Key secret ${rx.keyId ? '(blank = keep saved)' : ''}</label><input id="poSecret" type="password" autocomplete="new-password"></div>
+      <div><label>Account number (RazorpayX → Banking)</label><input id="poAcc" placeholder="${esc(rx.account || '2323230012345678')}" inputmode="numeric"></div>
+      <div><label>Webhook secret ${rx.webhook ? '(blank = keep saved)' : ''}</label><input id="poHook" type="password" autocomplete="new-password"></div></div>
+      <p class="muted">In RazorpayX → Settings → Webhooks, add <code>${esc(p.webhookUrl)}</code> with events payout.processed, payout.reversed and payout.failed, and the same secret.</p></div>
+    <button class="p" id="poSave">Save payout account</button><div class="err" id="poErr"></div>` : '<p class="muted">Only the brand admin can change this.</p>'}`;
+  if (!isAdmin) return;
+  $('poMode').onchange = () => $('poRx').classList.toggle('hidden', $('poMode').value !== 'RAZORPAYX');
+  $('poSave').onclick = async () => {
+    $('poErr').textContent = 'Checking…';
+    const body = { mode: $('poMode').value };
+    if (body.mode === 'RAZORPAYX') {
+      body.razorpayx = { keyId: $('poKey').value.trim(), accountNumber: $('poAcc').value.trim(), ...($('poSecret').value.trim() ? { keySecret: $('poSecret').value.trim() } : {}), ...($('poHook').value.trim() ? { webhookSecret: $('poHook').value.trim() } : {}) };
+    }
+    try { const r = await api('/api/admin/payout-account', { method: 'PUT', body }); $('poErr').textContent = r.balance?.balancePaise != null ? `Connected ✓ Balance ${inr(r.balance.balancePaise)}` : 'Saved ✓'; setTimeout(payoutPanel, 1200); }
+    catch (e) { $('poErr').textContent = e.message; }
+  };
+}
 
 // One-click sign-in from the Korvo app: /admin/#sso=<one-time token>
 async function ssoFromHash() {
@@ -436,7 +538,9 @@ async function ssoFromHash() {
 ssoFromHash().finally(() => boot().catch(() => logout()));
 
 // ================= Phase 2 =================
-const PT = ['DEALER', 'DISTRIBUTOR', 'RETAILER', 'MECHANIC', 'ELECTRICIAN', 'PLUMBER', 'CONTRACTOR', 'PAINTER', 'CARPENTER'];
+const PT_CHANNEL = ['DEALER', 'DISTRIBUTOR', 'RETAILER', 'MECHANIC', 'ELECTRICIAN', 'PLUMBER', 'CONTRACTOR', 'PAINTER', 'CARPENTER'];
+// The brand's own participant types (referral partners for a photographer), without OTHER.
+const ptList = () => (bundle.labels?.types || PT_CHANNEL).filter((t) => t !== 'OTHER');
 const istInput = (d) => new Date(new Date(d).getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
 // ---------- Schemes ----------
@@ -455,7 +559,7 @@ views.schemes = async () => {
       <div><label>Start</label><input type="date" id="sStart" value="${today}"></div><div><label>End (last day)</label><input type="date" id="sEnd"></div>
     </div>
     <div class="row">
-      <div><label>Who can join</label><select id="sTypes" multiple size="3">${PT.map((t) => `<option>${t}</option>`).join('')}</select><div class="muted">None selected = everyone</div></div>
+      <div><label>Who can join</label><select id="sTypes" multiple size="3">${ptList().map((t) => `<option value="${t}">${typeLabel(t)}</option>`).join('')}</select><div class="muted">None selected = everyone</div></div>
       <div><label>Products</label><select id="sProds" multiple size="3">${products.map((p) => `<option value="${p.id}">${esc(p.sku)} — ${esc(p.name)}</option>`).join('')}</select><div class="muted">None selected = all products</div></div>
       <div><label>Description (shown on WhatsApp)</label><textarea id="sDesc" rows="3"></textarea></div>
     </div>
@@ -551,7 +655,7 @@ views.connectors = async () => {
   $('main').innerHTML = `<h2>Connectors</h2>
   <div class="panel"><h3>Connect accounting / DMS software</h3>
     <p class="muted">Works with any software. Invoices and returns become dealer points and count towards purchase schemes. Use <b>one</b> purchase source per brand (e.g. Royal <i>or</i> Tally) so the same sale is not counted twice.</p>
-    <div class="row"><div><label>Software</label><select id="cType">${Object.entries(CTYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+    <div class="row"><div><label>Software</label><select id="cType">${Object.entries(CTYPES).filter(([k]) => k !== 'ROYAL' || bundle.korvoAvailable !== false).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
       <div><label>Name</label><input id="cName" placeholder="Tally – Ludhiana office"></div>
       <div style="flex:0"><button class="p" id="cAdd">Create</button></div></div><div id="cOut"></div><div class="err" id="cErr"></div></div>
   <div class="panel"><table><tr><th>Name</th><th>Software</th><th>Key</th><th class="num">Documents</th><th class="num">Unmatched</th><th>Last received</th><th>Status</th><th></th></tr>
@@ -686,7 +790,7 @@ views.calls = async () => {
       <div><label>Script</label><select id="cScript"><option value="WINBACK">Win back (why did you stop?)</option><option value="SCHEME_REMINDER">Scheme reminder</option><option value="FEEDBACK">Feedback</option></select></div>
       <div><label>Language</label><select id="cLang"><option value="hi">Hindi</option><option value="pa">Punjabi</option><option value="en">English</option></select></div>
       <div><label>City (optional)</label><select id="cCity"><option value="">Any city</option>${cities.map((c) => `<option>${esc(c)}</option>`).join('')}</select></div></div>
-    <div class="row"><div><label>Segments</label>${multi('cSeg', SEGS, 5)}</div><div><label>Types</label>${multi('cTypes', PT, 5)}</div></div>
+    <div class="row"><div><label>Segments</label>${multi('cSeg', SEGS, 5)}</div><div><label>Types</label>${multi('cTypes', ptList(), 5)}</div></div>
     <div id="cMatch" class="muted" style="margin-top:10px">Pick filters to see how many people will be called.</div>
     <button class="p" id="cCreate" style="margin-top:12px" disabled>Create &amp; launch</button><div class="err" id="cErr"></div></div>
   <div class="panel"><table><tr><th>Campaign</th><th>Audience</th><th>Status</th><th class="num">Calls</th><th>Outcomes</th><th></th></tr>
@@ -762,7 +866,7 @@ views.campaigns = async () => {
         <input id="wTpl" class="${canPick || live ? 'hidden' : ''}" placeholder="scheme_launch_v1 (test mode)" style="margin-top:6px"></div><div><label>Language code</label><input id="wLang" value="hi" ${live ? 'readonly' : ''}></div></div>
     ${tpl.note ? `<p class="muted" style="color:${canPick ? '' : '#b45309'}">${esc(tpl.note)}</p>` : ''}<div id="wTplBody" class="muted" style="white-space:pre-wrap"></div>
     <div class="row"><div><label>Template body params, one per line ({{1}}, {{2}}…)</label><textarea id="wParams" rows="3">{name}\n{scheme_progress}</textarea></div><div><label>Preview text (shown in the message log)</label><textarea id="wPrev" rows="3">Namaste {name}! {scheme_progress}</textarea></div></div>
-    <div class="row"><div><label>Segments</label>${multi('wSeg', SEGS, 5)}</div><div><label>Types</label>${multi('wTypes', PT, 5)}</div>
+    <div class="row"><div><label>Segments</label>${multi('wSeg', SEGS, 5)}</div><div><label>Types</label>${multi('wTypes', ptList(), 5)}</div>
       <div><label>Only people in scheme</label><select id="wScheme"><option value="">—</option>${schemes.filter((x) => x.status === 'ACTIVE').map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></div></div>
     <button class="p" id="wCreate" style="margin-top:12px" ${live && !canPick ? 'disabled title="Get a template approved first"' : ''}>Create &amp; send</button><div class="err" id="wErr"></div></div>
   <div class="panel"><table><tr><th>Campaign</th><th>Template</th><th>Status</th><th class="num">Queued</th><th class="num">Sent</th><th class="num">Delivered</th><th class="num">Read</th><th class="num">Failed</th><th></th></tr>
@@ -914,7 +1018,8 @@ const _conn = views.connectors;
 views.connectors = async () => {
   await _conn();
   const k = await api('/api/admin/korvo').catch(() => null);
-  if (!k) return;
+  // Dogra bug L2: no Korvo box unless Korvo is in the package (or already linked).
+  if (!k || (k.available === false && !k.linked)) return;
   const box = document.createElement('div');
   box.className = 'panel';
   box.innerHTML = k.linked

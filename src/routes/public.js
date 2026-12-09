@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { ah, badRequest } from '../lib/errors.js';
 import { extractCode, formatCode } from '../lib/codes.js';
 import { verify } from '../services/qr.js';
-import { getProvider } from '../services/payouts/index.js';
+import { getProvider, razorpayxCreds } from '../services/payouts/index.js';
 import { settleRedemption } from '../services/redemption.js';
 import { getCallProvider } from '../services/calls/providers.js';
 import { settleCall } from '../services/calls/index.js';
@@ -33,8 +33,22 @@ r.get('/api/public/verify/:code', verifyLimiter, ah(async (req, res) => {
 
 // Payout provider webhooks (final payout status)
 r.post('/api/webhooks/payouts/:provider', ah(async (req, res) => {
-  const evt = getProvider(req.params.provider).parseWebhook(req);
+  let provider; try { provider = getProvider(req.params.provider); } catch { return res.status(404).json({ ok: false }); }
+  // Dogra bug L1: each brand can have its own RazorpayX account, so the
+  // signature is checked with that brand's webhook secret (found from the payout's reference = redemption id).
+  let secret;
+  const ref = req.body?.payload?.payout?.entity?.reference_id;
+  if (req.params.provider === 'razorpayx' && /^[0-9a-f-]{36}$/i.test(String(ref || ''))) {
+    const { rows: [t] } = await query(`SELECT t.* FROM redemptions r JOIN tenants t ON t.id = r.tenant_id WHERE r.id = $1`, [ref]);
+    secret = t ? razorpayxCreds(t)?.webhookSecret || undefined : undefined;
+  }
+  const evt = provider.parseWebhook(req, secret);
   if (!evt?.redemptionId) return res.status(400).json({ ok: false });
+  // Only the provider that is paying this redemption may settle it (a manual
+  // payout must never be "failed" — and its points refunded — by a webhook).
+  const { rows: [red] } = await query(`SELECT provider FROM redemptions WHERE id = $1`, [evt.redemptionId]).catch(() => ({ rows: [] }));
+  if (!red || String(red.provider || '').toLowerCase() !== req.params.provider.toLowerCase()) return res.status(400).json({ ok: false });
+  if (req.params.provider === 'mock' && process.env.NODE_ENV === 'production') return res.status(404).json({ ok: false });
   await settleRedemption(evt);
   res.json({ ok: true });
 }));
