@@ -17,7 +17,7 @@ import { runExpiry } from '../services/expiry.js';
 const r = Router();
 r.use(requireAdmin('SUPER_ADMIN', 'TENANT_ADMIN', 'TENANT_STAFF'), requireTenantScope);
 const adminOnly = requireAdmin('SUPER_ADMIN', 'TENANT_ADMIN');
-const PTYPES = ['DEALER', 'DISTRIBUTOR', 'RETAILER', 'MECHANIC', 'ELECTRICIAN', 'PLUMBER', 'CONTRACTOR', 'PAINTER', 'CARPENTER', 'OTHER'];
+import { PTYPES } from '../lib/ptypes.js';
 const asOfSchema = z.object({ asOf: z.string().datetime({ offset: true }).optional() });
 
 // ================= Segments =================

@@ -2,9 +2,9 @@ import { tx, query } from '../db/pool.js';
 import { settingsOf } from './tenants.js';
 import * as ledger from './ledger.js';
 import { emit } from './events.js';
-import { getProvider } from './payouts/index.js';
+import { getProvider, payoutModeFor, razorpayxCreds } from './payouts/index.js';
+import { getTenant } from './tenants.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
-import { config } from '../config.js';
 
 const UPI_RE = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z][a-zA-Z0-9.-]{1,64}$/;
 export const isValidUpi = (v) => UPI_RE.test(String(v || ''));
@@ -27,7 +27,7 @@ export async function requestRedemption({ tenant, participantId, points }) {
     const { rows: [r] } = await db.query(
       `INSERT INTO redemptions (tenant_id, participant_id, points, amount_paise, upi_id, provider)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-      [tenant.id, participantId, points, points * s.pointValuePaise, p.upi_id, config.payoutProvider]);
+      [tenant.id, participantId, points, points * s.pointValuePaise, p.upi_id, payoutModeFor(tenant)]);
     await ledger.post(db, { tenantId: tenant.id, participantId, type: 'REDEEM_HOLD', points: -points, refType: 'redemption', refId: r.id, note: `UPI ${p.upi_id}`, hold: true });
     await emit(db, tenant.id, 'redemption.requested', { redemptionId: r.id, participantId, points, amountPaise: r.amount_paise });
     return r;
@@ -51,10 +51,13 @@ export async function processRedemption({ tenantId, redemptionId, approvedBy }) 
     throw conflict('INVALID_STATE', `Redemption is already ${ex.status}`);
   }
   const { rows: [p] } = await query(`SELECT name, mobile FROM participants WHERE id=$1`, [r.participant_id]);
-  const provider = getProvider(r.provider || undefined);
+  // The provider chosen when it was requested; old rows without one use the brand's current payout source.
+  const tenant = await getTenant(tenantId);
+  const providerName = r.provider || payoutModeFor(tenant);
+  const provider = getProvider(providerName);
   let out;
   try {
-    out = await provider.pay({ redemptionId: r.id, amountPaise: r.amount_paise, upiId: r.upi_id, name: p.name, mobile: p.mobile });
+    out = await provider.pay({ redemptionId: r.id, amountPaise: r.amount_paise, upiId: r.upi_id, name: p.name, mobile: p.mobile, creds: providerName === 'razorpayx' ? razorpayxCreds(tenant) : undefined });
   } catch (e) {
     out = { status: 'PROCESSING', failureReason: `Provider error, awaiting confirmation: ${e.message}` }; // never auto-refund on unknown outcome
   }
@@ -97,4 +100,28 @@ export async function rejectRedemption({ tenantId, redemptionId, adminId, reason
     await emit(db, tenantId, 'redemption.rejected', { redemptionId: r.id, participantId: r.participant_id, points: r.points, amountPaise: r.amount_paise, reason: reason || null });
     return u;
   });
+}
+
+/**
+ * Manual payouts (Dogra bug L1): the owner paid the partner from their own UPI
+ * app. Marks it PAID (points leave the held balance for good). Works on a
+ * request still waiting for approval too, so it is one step.
+ */
+export async function markPaidByHand({ tenantId, redemptionId, adminId, reference }) {
+  const { rows: [r] } = await query(`SELECT * FROM redemptions WHERE id=$1 AND tenant_id=$2`, [redemptionId, tenantId]);
+  if (!r) throw notFound('Redemption');
+  if (!['REQUESTED', 'PROCESSING'].includes(r.status)) throw conflict('INVALID_STATE', `Redemption is already ${r.status}`);
+  if (r.status === 'PROCESSING' && r.provider !== 'manual') throw conflict('GATEWAY_PAYOUT', 'This payout was sent through the payout gateway; its status comes from there.');
+  await query(`UPDATE redemptions SET provider='manual', approved_by=coalesce(approved_by,$3), settled_by=$3, manual_ref=$4, updated_at=now() WHERE id=$1 AND tenant_id=$2`,
+    [r.id, tenantId, adminId, reference || null]);
+  return settleRedemption({ redemptionId: r.id, status: 'PAID', providerRef: reference ? `UPI:${reference}` : 'MANUAL' });
+}
+
+/** Manual payout could not be made (wrong UPI ID…): FAILED, and the points go back to the partner. */
+export async function markFailedByHand({ tenantId, redemptionId, adminId, reason }) {
+  const { rows: [r] } = await query(`SELECT * FROM redemptions WHERE id=$1 AND tenant_id=$2`, [redemptionId, tenantId]);
+  if (!r) throw notFound('Redemption');
+  if (r.status !== 'PROCESSING' || r.provider !== 'manual') throw conflict('INVALID_STATE', r.status === 'REQUESTED' ? 'Use Reject for a request that has not been approved.' : `Redemption is already ${r.status}`);
+  await query(`UPDATE redemptions SET settled_by=$3, updated_at=now() WHERE id=$1 AND tenant_id=$2`, [r.id, tenantId, adminId]);
+  return settleRedemption({ redemptionId: r.id, status: 'FAILED', failureReason: reason || 'Payout failed' });
 }

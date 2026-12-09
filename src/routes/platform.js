@@ -56,7 +56,8 @@ r.patch('/platform/tenants/:id', requireAdmin('SUPER_ADMIN'), ah(async (req, res
   const { rows: [t] } = await query(
     `UPDATE tenants SET status=coalesce($2,status), name=coalesce($3,name), settings = settings || coalesce($4,'{}'::jsonb) WHERE id=$1 RETURNING *`,
     [req.params.id, b.status, b.name, b.settings ? JSON.stringify(b.settings) : null]);
-  res.json({ tenant: t });
+  const { payout: _secrets, ...safe } = t || {};
+  res.json({ tenant: t ? safe : null });
 }));
 
 export default r;

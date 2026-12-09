@@ -103,6 +103,8 @@ r.post('/provision', ah(async (req, res) => {
   const status = b.active ? 'ACTIVE' : 'SUSPENDED';
   const hubInfo = { businessId: b.hubBusinessId, country: b.business.country ?? null, timezone: b.business.timezone ?? null, paidUntil: b.paidUntil ?? null };
   if (b.tools) hubInfo.tools = b.tools.map((t) => t.toUpperCase());
+  // The client's industry (PHOTOGRAPHER, MANUFACTURER…): decides labels and pages (Dogra bug L6).
+  if (b.business.sector) hubInfo.sector = String(b.business.sector).toUpperCase();
 
   const out = await tx(async (db) => {
     const { rows: [found] } = await db.query(`SELECT * FROM tenants WHERE hub_business_id=$1 FOR UPDATE`, [b.hubBusinessId]);

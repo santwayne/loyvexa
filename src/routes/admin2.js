@@ -12,7 +12,7 @@ import * as schemes from '../services/schemes.js';
 import { handleInbound } from '../services/bot.js';
 import { checkChannel, listTemplates } from '../services/whatsapp.js';
 import { getTenant } from '../services/tenants.js';
-import { bundleInfo } from '../services/bundle.js';
+import { bundleInfo, hasKorvo } from '../services/bundle.js';
 
 const r = Router();
 r.use(requireAdmin('SUPER_ADMIN', 'TENANT_ADMIN', 'TENANT_STAFF'), requireTenantScope);
@@ -42,6 +42,8 @@ r.get('/connectors', ah(async (req, res) => {
 
 r.post('/connectors', adminOnly, ah(async (req, res) => {
   const b = parse(z.object({ type: z.enum(CONNECTOR_TYPES), name: z.string().min(2), config: connectorConfig }), req.body);
+  // Dogra bug L2: no Korvo (Royal) connector unless Korvo is in the client's package.
+  if (b.type === 'ROYAL' && !hasKorvo(await getTenant(req.tenantId))) throw forbidden('Korvo is not part of your package. Ask Loopdesk to add it.');
   const key = newApiKey('lvx');
   const { rows: [c] } = await query(
     `INSERT INTO connectors (tenant_id, type, name, api_key_hash, api_key_prefix, config) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,

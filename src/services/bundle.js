@@ -40,13 +40,78 @@ export function waViaRegulars(tenant) {
   return isHubBrand(tenant) && !!config.regulars.apiUrl && config.hub.secret.length >= 32;
 }
 
+/**
+ * Korvo can be connected only when it is in the client's package (or already
+ * linked). Dogra bug L2 (Dec 2026): a photographer's console showed "Korvo
+ * company code + Connect" and "Korvo (Royal) DMS" in the software list.
+ * A brand made by hand (no hub) keeps the option, as before.
+ */
+export function hasKorvo(tenant) {
+  if (korvoLinked(tenant)) return true;
+  const tools = packageTools(tenant);
+  if (tools) return tools.includes('KORVO');
+  return !isHubBrand(tenant);
+}
+
+/** The client's industry from the hub (PHOTOGRAPHER, MANUFACTURER…), or null. */
+export function sectorOf(tenant) {
+  const s = tenant?.settings?.sector || tenant?.settings?.hub?.sector;
+  return s ? String(s).toUpperCase() : null;
+}
+
+/**
+ * CHANNEL  = a manufacturer's dealers / mechanics (product QR, Tally invoices, dealer orders).
+ * REFERRAL = a local business's referral partners (a photographer's wedding planners,
+ *            venues, decorators): points are given by hand per booking referred.
+ * settings.programme overrides the guess from the sector.
+ */
+const REFERRAL_SECTORS = new Set(['PHOTOGRAPHER', 'SALON', 'GYM', 'CLINIC', 'RESTAURANT', 'HOME_SERVICES']);
+export function programmeOf(tenant) {
+  const p = String(tenant?.settings?.programme || '').toUpperCase();
+  if (p === 'CHANNEL' || p === 'REFERRAL') return p;
+  return REFERRAL_SECTORS.has(sectorOf(tenant)) ? 'REFERRAL' : 'CHANNEL';
+}
+
+/** Words the console uses (Dogra bug L6: no "dealer / mechanic" for a photographer). */
+export function labelsFor(tenant) {
+  if (programmeOf(tenant) === 'REFERRAL') {
+    return {
+      programme: 'Referral partner rewards',
+      participants: 'Referral partners', participant: 'partner',
+      addTitle: 'Add referral partners', addExample: 'Shubh Wedding Planners',
+      appLink: 'Partner app link', appLinkHelp: 'Share this link on WhatsApp with your wedding planners, venues and other partners:',
+      liability: 'Points not yet cashed out', purchases: null, defaultType: 'PARTNER',
+      types: ['PARTNER', 'WEDDING_PLANNER', 'VENUE', 'DECORATOR', 'CUSTOMER', 'OTHER'],
+      pointsReasons: ['Booking referred', 'Wedding booking referred', 'Pre-wedding booking referred', 'Bonus'],
+    };
+  }
+  return {
+    programme: 'Dealer and mechanic loyalty',
+    participants: 'Participants', participant: 'participant',
+    addTitle: 'Add dealers / mechanics', addExample: 'Gill Auto Store',
+    appLink: 'Mechanic app link', appLinkHelp: 'Share this link on WhatsApp with your dealers and mechanics:',
+    liability: 'Points outstanding (liability)', purchases: 'Dealer purchases (30 days)', defaultType: 'DEALER',
+    types: ['DEALER', 'DISTRIBUTOR', 'RETAILER', 'MECHANIC', 'ELECTRICIAN', 'PLUMBER', 'CONTRACTOR', 'PAINTER', 'CARPENTER', 'OTHER'],
+    pointsReasons: ['Scheme bonus', 'Correction', 'Goodwill'],
+  };
+}
+
 /** What the console needs to show or hide pages. */
 export function bundleInfo(tenant) {
+  const programme = programmeOf(tenant);
+  const channel = programme === 'CHANNEL';
   return {
     hubBrand: isHubBrand(tenant),
     tools: packageTools(tenant),
     calls: hasWayneRing(tenant),
     korvo: korvoLinked(tenant),
+    korvoAvailable: hasKorvo(tenant),
+    sector: sectorOf(tenant),
+    programme,
+    labels: labelsFor(tenant),
+    // Dogra bug L5: Tally / DMS connectors, invoices and dealer orders are for a
+    // manufacturer's channel only; AI calls only with WayneRing.
+    pages: { connectors: channel, invoices: channel, orders: channel, calls: hasWayneRing(tenant) },
     whatsappViaRegulars: waViaRegulars(tenant),
     // Bundle client: the number is set up in Regulars, not on Loyvexa's WhatsApp page.
     whatsappSetupHere: !isHubBrand(tenant),
