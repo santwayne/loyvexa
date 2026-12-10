@@ -3,12 +3,12 @@
  * Usage: <div id="ldHeader" data-tool="loyvexa" data-logo="/admin/brand/icon-512.png"></div>
  *        <script src="loopdesk-header.js"></script>
  * Then: LoopdeskHeader.setBusiness("Name"); LoopdeskHeader.onLogout(fn);
- * Needs loopdesk.css. Hub address: data-hub on the element, default https://app.loopdeskai.wayneesolutions.com
+ * Needs loopdesk.css. Hub address: data-hub on the element, default https://portal.loopdeskai.com
  */
 (function () {
   var el = document.getElementById('ldHeader');
   if (!el) return;
-  var HUB = (el.getAttribute('data-hub') || 'https://app.loopdeskai.wayneesolutions.com').replace(/\/$/, '');
+  var HUB = (el.getAttribute('data-hub') || 'https://portal.loopdeskai.com').replace(/\/$/, '');
   window.LOOPDESK_HUB = HUB; // for "Back to Loopdesk" links in admin.js
   var tool = el.getAttribute('data-tool') || 'home';
   var logo = el.getAttribute('data-logo') || '/brand/icon-512.png';
