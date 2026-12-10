@@ -14,7 +14,7 @@ import { linkKorvo } from '../services/korvoLink.js';
 /**
  * Loopdesk hub auto-connect (Nov 2026).
  *
- * The Loopdesk hub (app.loopdeskai.wayneesolutions.com, formerly the Regulars
+ * The Loopdesk hub (portal.loopdeskai.com, formerly the Regulars
  * hub) is where Wayne E Solutions sells and bills every product. When a client's bundle includes Loyvexa, the hub:
  *
  *   POST /api/hub/provision        creates the brand + its first admin (the owner),
